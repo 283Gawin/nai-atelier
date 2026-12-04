@@ -138,8 +138,10 @@ describe('ComicStudio Phase 1 redesigned 4-block workbench', () => {
     expect(screen.getByRole('tab', { name: /分镜生图/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('button', { name: /手动逐格/ }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: /生成当前格/ })).toBeTruthy();
-    // 复用 Atelier 提示词框外操作与常驻翻译权重栏（负面词默认折叠，展开前至少有正向提示词框）
-    expect(screen.getAllByLabelText('提示词中文翻译').length).toBeGreaterThanOrEqual(1);
+    const panelPrompt = screen.getByRole('combobox', { name: '本格画面描述' });
+    expect(screen.queryByLabelText('提示词中文翻译')).toBeNull();
+    fireEvent.change(panelPrompt, { target: { value: 'rain' } });
+    expect(within(screen.getByLabelText('提示词中文翻译')).getByText('rain')).toBeTruthy();
     expect(screen.getByTitle('复制本格画面描述')).toBeTruthy();
 
     // 通过「+ 角色」统一选择面板从角色库加入角色锚点并追加「+ 场景/道具」点，且画布锚点落在第 1 格高度内
@@ -423,7 +425,7 @@ describe('ComicStudio Phase 1 redesigned 4-block workbench', () => {
     expect(screen.queryByText('图层组 1')).toBeNull();
   });
 
-  it('flags mixed-in character tags in imported style chains inside the built-in prompt delete mode without extra banners', () => {
+  it('flags mixed-in character tags in imported style chains for selection, deletion and undo without extra banners', () => {
     const notify = vi.fn();
     const mixedChain: PromptChain = {
       ...mockChains[0],
@@ -445,33 +447,28 @@ describe('ComicStudio Phase 1 redesigned 4-block workbench', () => {
     fireEvent.click(screen.getByRole('button', { name: /带人物混写画风/ }));
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('已自动剔除 1 个独立角色槽'));
 
-    // 平时浏览态先不标红胶囊，仅在「删除模式」垃圾桶按钮右上角显示待删角标提示
     const styleInput = screen.getByRole('combobox', { name: '全页公共画风提示词' }) as HTMLTextAreaElement;
-    const promptContainer = styleInput.closest('div')!.parentElement!;
+    const warningButton = screen.getByRole('button', { name: '选中疑似待删词' });
+    const assist = within(warningButton.closest<HTMLElement>('[aria-label="提示词中文翻译"]')!);
+    const suspect = () => assist.getByRole('button', { name: /silver hair/ });
+    const selectWarnings = () => assist.getByRole('button', { name: '选中疑似待删词' });
     expect(screen.queryByRole('status', { name: '画风角色词提醒' })).toBeNull();
-    expect(promptContainer.querySelectorAll('[data-warning-tag="true"]').length).toBe(0);
-    const deleteModeBtn = within(promptContainer).getByRole('button', { name: '删除模式' });
-    const badge = deleteModeBtn.querySelector('[data-warning-indicator="true"]');
-    expect(badge?.textContent).toBe('3');
+    expect(suspect().getAttribute('aria-pressed')).toBe('false');
 
-    // 点击垃圾桶进入删除模式后，自动预选全部检测到的角色词；点其中一个可取消勾选（恢复灰白态不再红）
-    fireEvent.click(deleteModeBtn);
-    const flaggedInDelete = promptContainer.querySelectorAll('[data-warning-tag="true"]');
-    expect(flaggedInDelete.length).toBe(3);
-    expect(flaggedInDelete[0].getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(flaggedInDelete[0]);
-    expect(flaggedInDelete[0].getAttribute('aria-pressed')).toBe('false');
-    expect(within(promptContainer).getByRole('button', { name: '删除 2 个 Tag' })).toBeTruthy();
+    fireEvent.click(selectWarnings());
+    for (const name of [/1girl/, /silver hair/, /sailor uniform/]) {
+      expect(assist.getByRole('button', { name }).getAttribute('aria-pressed')).toBe('true');
+    }
+    expect(styleInput.value).toBe(mixedChain.basePrompt);
+    fireEvent.click(suspect());
+    fireEvent.click(assist.getByRole('button', { name: '删除选中的 Tag' }));
+    expect(styleInput.value).toBe('artist:example, anime coloring, silver hair');
 
-    // 再点回来重新选中，一键删掉全部 3 个角色词
-    fireEvent.click(flaggedInDelete[0]);
-    fireEvent.click(within(promptContainer).getByRole('button', { name: '删除 3 个 Tag' }));
+    fireEvent.click(assist.getByRole('button', { name: '撤销' }));
+    expect(styleInput.value).toBe(mixedChain.basePrompt);
+    fireEvent.click(selectWarnings());
+    fireEvent.click(assist.getByRole('button', { name: '删除选中的 Tag' }));
     expect(styleInput.value).toBe('artist:example, anime coloring');
-    expect(within(promptContainer).getByRole('button', { name: '删除模式' }).querySelector('[data-warning-indicator="true"]')).toBeNull();
-
-    // 直接复用提示词菜单自带的「撤销」按钮恢复原串，垃圾桶角标同步恢复
-    fireEvent.click(within(promptContainer).getByRole('button', { name: '撤销' }));
-    expect(styleInput.value).toBe('artist:example, anime coloring, 1girl, silver hair, sailor uniform');
-    expect(within(promptContainer).getByRole('button', { name: '删除模式' }).querySelector('[data-warning-indicator="true"]')?.textContent).toBe('3');
+    expect(assist.queryByRole('button', { name: '选中疑似待删词' })).toBeNull();
   });
 });
