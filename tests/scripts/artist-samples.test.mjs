@@ -34,6 +34,14 @@ test('字节扫描跨每个 UTF-8、转义和数组边界，拒绝不完整或�
     for (const invalid of ['{"a":["x"]', '{"a":["x",]}', '{"a":[],}', '{"a":4}', '{"a":[4]}', '{"a":[],"a":[]}', '{"a":["\\q"]}', '{}x']) {
       await writeFile(path, invalid); await assert.rejects(indexArtistSampleFile(path, { highWaterMark: 1 }));
     }
+    // 四字节中的每个位置都必须保留原有的字符串合法性检查。
+    for (let lane = 0; lane < 4; lane++) {
+      for (const invalid of [0, 31, 34, 92, 128, 255]) {
+        const prefix = Buffer.from('{"a":["' + 'A'.repeat(lane));
+        await writeFile(path, Buffer.concat([prefix, Buffer.from([invalid]), Buffer.from('zzzz"]}')]));
+        await assert.rejects(indexArtistSampleFile(path));
+      }
+    }
     const controller = new AbortController(); controller.abort();
     await assert.rejects(indexArtistSampleFile(path, { signal: controller.signal }), { name: 'AbortError' });
     await writeFile(path, data);

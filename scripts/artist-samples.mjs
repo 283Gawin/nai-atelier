@@ -29,6 +29,19 @@ const failure = message => Object.assign(new Error(message), { status: 400 });
 const signature = (path, info) => ({ path, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, dev: info.dev, version: VERSION });
 const revisionFor = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);
 
+// 四字节中出现低于 # 的字符（含引号）、反斜杠或非 ASCII 时，交回逐字节解析。
+// 减法借位最多使快路径提前停止，尾部不足四字节也由原解析器检查。
+function skipSimpleImageBytes(view, position) {
+  while (position + 4 <= view.byteLength) {
+    const word = view.getUint32(position, true);
+    const slash = word ^ 0x5c5c5c5c;
+    const special = word | (word - 0x23232323) | ((slash - 0x01010101) & ~slash);
+    if (special & 0x80808080) break;
+    position += 4;
+  }
+  return position;
+}
+
 // 只扫描顶层对象及字符串数组的字节语法，不将整包或图片内容载入内存。
 export async function indexArtistSampleFile(path, { signal, onProgress = () => {}, highWaterMark = 1024 * 1024, hashImages = false, expectedSha256 } = {}) {
   const entries = Object.create(null);
@@ -37,16 +50,14 @@ export async function indexArtistSampleFile(path, { signal, onProgress = () => {
   let imageHash, hashes = [], ranges = [], imageStart = 0;
   const fileHash = expectedSha256 ? createHash('sha256') : null;
   // 跳过连续的普通 ASCII 图片数据，转义、引号和非法字节仍走原有语法检查。
-  const specialImageByte = /["\\\x00-\x1f\x80-\xff]/g;
   const stream = createReadStream(path, { highWaterMark, signal });
   for await (const chunk of stream) {
     fileHash?.update(chunk);
-    const ascii = chunk.toString('latin1');
+    const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     let hashStart = imageHash ? 0 : -1;
     for (let chunkIndex = 0; chunkIndex < chunk.length; chunkIndex++) {
       if (stringKind === 'image' && !escaped && !unicodeLeft) {
-        specialImageByte.lastIndex = chunkIndex;
-        const stop = specialImageByte.exec(ascii)?.index ?? chunk.length;
+        const stop = skipSimpleImageBytes(view, chunkIndex);
         offset += stop - chunkIndex;
         chunkIndex = stop;
         if (stop === chunk.length) break;
