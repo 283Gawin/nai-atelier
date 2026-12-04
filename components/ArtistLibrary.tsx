@@ -548,7 +548,7 @@ export const ArtistLibrary: React.FC<ArtistLibraryProps> = ({ notify, onNavigate
     // 词库仍按页读取，只将已缓存的图包独有名单并入当前页；不为目录浏览再请求全量词库。
     const catalogWithPackArtists = useMemo(() => [...loadedCatalogArtists, ...packOnlyArtists].sort((left, right) => compareLibraryTags(left, right, serverArtistSort)), [loadedCatalogArtists, packOnlyArtists, serverArtistSort]);
     const catalogDisplayLimit = Math.max(sampleLimit, loadedCatalogArtists.length);
-    const visibleCatalogArtists = catalogWithPackArtists.slice(0, catalogDisplayLimit);
+    const visibleCatalogArtists = useMemo(() => catalogWithPackArtists.slice(0, catalogDisplayLimit), [catalogWithPackArtists, catalogDisplayLimit]);
     const hasMoreUnionCatalog = hasMoreCatalog || catalogWithPackArtists.length > catalogDisplayLimit;
 
     useEffect(() => {
@@ -609,7 +609,7 @@ export const ArtistLibrary: React.FC<ArtistLibraryProps> = ({ notify, onNavigate
         return hasSearch ? [...new Map([...catalogSearchResults, ...packOnlyArtists.filter(entry => matchesArtistSearch(entry, searchTerms))].map(entry => [entry.name, entry])).values()]
             .sort((left, right) => compareLibraryTags(left, right, dictionarySort(artistSort)))
             : visibleCatalogArtists;
-    }, [catalogSearchResults, gachaArtists, visibleCatalogArtists, searchTerms, hasSearch, onlySamples, sampledArtists, packOnlyArtists, artistSort, sampleLimit, usageSortedArtists, usageIndex, groupBrowse]);
+    }, [catalogSearchResults, gachaArtists, visibleCatalogArtists, searchTerms, hasSearch, onlySamples, sampledArtists, packOnlyArtists, artistSort, usageSortedArtists, usageIndex, groupBrowse]);
 
     const matchedArtists = useMemo(() => availableArtists.filter(artist => {
         if (groupBrowse && (!groups.ready || groups.error || !groups.matches('artist:' + artist.name))) return false;
