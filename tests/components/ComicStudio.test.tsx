@@ -4,6 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ConfirmDialogProvider } from '../../components/ConfirmDialog';
 import { ComicStudio } from '../../components/comic/ComicStudio';
+import { comicBookshelfService } from '../../services/comic/comicBookshelfService';
+import { createInitialComicDraft } from '../../services/comic/comicGeometry';
+import { saveComicDraft } from '../../services/comic/comicStorage';
+import * as generationSeries from '../../services/generationSeries';
+import * as naiKeyPool from '../../services/naiKeyPool';
+import * as naiService from '../../services/naiService';
+import { executeAgentCommand } from '../../services/agentCommands';
 import { promptAgentService } from '../../services/promptAgent';
 import type { PromptChain } from '../../types';
 
@@ -66,6 +73,52 @@ describe('ComicStudio Phase 1 redesigned 4-block workbench', () => {
     );
     return { notify };
   };
+
+  it('lets the assistant position lettering, undo the batch and reject a stale page', async () => {
+    vi.spyOn(comicBookshelfService, 'loadBooks').mockResolvedValue({ books: [], syncedToServer: false });
+    renderStudio();
+    const command = (name: string, args = {}, readOnly = false) =>
+      executeAgentCommand(document.body, name, args, readOnly);
+    const read = async () => await command('read_comic_page', {}, true) as {
+      pageId: string; texts: { id: string; x: number; y: number; text: string }[];
+    };
+    const { pageId } = await read();
+    const args = { pageId, items: [
+      { kind: 'text', x: 0.15, y: 0.22, text: '砰' },
+      { kind: 'bubble', x: 0.8, y: 0.3, text: '等等！' },
+    ] };
+    await expect(command('apply_comic_layout', args, true)).rejects.toThrow('只读');
+    await command('apply_comic_layout', args);
+    expect((await read()).texts).toEqual([expect.objectContaining({ x: 0.15, y: 0.22, text: '砰' })]);
+    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: '撤销' }));
+    expect((await read()).texts).toHaveLength(0);
+    fireEvent.click(within(screen.getByLabelText('作品组漫画列表')).getByRole('button', { name: /新建一页/ }));
+    await expect(command('apply_comic_layout', args)).rejects.toThrow('切换');
+  });
+
+  it('generates one page and applies lettering exactly once after a successful generation', async () => {
+    vi.spyOn(comicBookshelfService, 'loadBooks').mockResolvedValue({ books: [], syncedToServer: false });
+    const draft = createInitialComicDraft();
+    draft.creationMode = 'ai-page';
+    draft.globalBasePrompt = 'comic';
+    draft.aiPage.splitMode = 'single';
+    draft.aiPage.layoutLockMode = 'txt2img';
+    saveComicDraft(draft);
+    vi.spyOn(naiKeyPool, 'prepareGenerationWithPool').mockResolvedValue({ pooled: true, ok: true, key: 'test' } as Awaited<ReturnType<typeof naiKeyPool.prepareGenerationWithPool>>);
+    vi.spyOn(naiService, 'buildGenerationJobDescriptor').mockResolvedValue({} as Awaited<ReturnType<typeof naiService.buildGenerationJobDescriptor>>);
+    const generate = vi.spyOn(generationSeries, 'beginGenerationSeries').mockReturnValue({
+      session: { lastSavedItem: { id: 'img', imageUrl: '/test.png', params: {} } },
+      settle: Promise.resolve({ success: true }),
+    } as ReturnType<typeof generationSeries.beginGenerationSeries>);
+    renderStudio();
+    const args = { requestId: 'first', pageId: draft.id, agentPermissionMode: 'full', items: [{ kind: 'bubble', x: 0.2, y: 0.3, text: '你好' }] };
+    const start = () => executeAgentCommand(document.body, 'generate_and_letter_comic', args, false);
+    const read = () => executeAgentCommand(document.body, 'read_comic_page', {}, true);
+    await start();
+    await waitFor(async () => expect(await read()).toMatchObject({ hasGeneratedImage: true, generation: { state: 'succeeded' }, bubbles: [{ text: '你好', x: 0.2, y: 0.3 }] }));
+    await start();
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
 
   it('starts at Step 1 style tab for blank pages, steps into panel generation with anchors, and supports left page strip & Delete/Undo', () => {
     renderStudio();

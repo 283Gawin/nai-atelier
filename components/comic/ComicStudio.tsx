@@ -19,6 +19,9 @@ import {
   subscribeGenerationSeries,
   type GenerationSeriesSession,
 } from '../../services/generationSeries';
+import { flushSync } from 'react-dom';
+import { useAgentCommand } from '../../services/agentCommands';
+import { applyComicLayout } from '../../services/comic/comicAgentLayout';
 import { createUuid } from '../../services/id';
 import { localHistory } from '../../services/localHistory';
 import { displayModelName, promptAgentService, type ComicStoryboardAiConfig } from '../../services/promptAgent';
@@ -111,6 +114,7 @@ import {
 } from '../../services/comic/comicLayers';
 import { buildComicPanelGenerationInput, parseDanbooruCastId } from '../../services/comic/comicPromptBuilder';
 import {
+  renderComicPageToBlob,
   exportComicBookAsZip,
   exportComicBookProjectJson,
   exportComicPageAndArchive,
@@ -364,6 +368,10 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
   const activeSessionRef = useRef<GenerationSeriesSession | null>(null);
   const [, setSessionTick] = useState(0);
 
+  const studioRef = useRef<HTMLDivElement>(null);
+  const currentDraft = useRef(draft);
+  currentDraft.current = draft;
+  const agentRun = useRef<{ pageId: string; requestId: string; state: string; error?: string; ids?: string[] } | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement>(null);
 
   // 启动时从 D1 书架同步作品与页序（离线或未重启后端时优雅保留本地缓存）
@@ -2025,11 +2033,11 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
   }, [aiZonePlan, draft, novelaiSubscription.info]);
 
   const handleUpdateAiPage = useCallback((updater: (aiPage: ComicAiPagePlan) => ComicAiPagePlan, commit = true) => {
-    applyDraftChange(current => ({
+    applyDraftChange(current => current.id === draft.id ? {
       ...current,
       aiPage: updater(current.aiPage),
-    }), commit);
-  }, [applyDraftChange]);
+    } : current, commit);
+  }, [applyDraftChange, draft.id]);
 
   const handleMoveAiAnchor = useCallback((anchorId: string, x: number, y: number, commit = false) => {
     handleUpdateAiPage(cur => ({
@@ -2447,7 +2455,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
   }, [draft.aiPage.zoneImages, notify, stitchAndCommitZones]);
 
   // 核心：AI 整页锚点一图成型（支持整页或单区重画；每区完成后立即保存，绝不丢失已完成分区）
-  const handleGenerateAiPage = useCallback(async (onlyZoneIndex?: 0 | 1) => {
+  const handleGenerateAiPage = useCallback(async (onlyZoneIndex?: 0 | 1, agentMode?: unknown) => {
     if (generatingPanelId || generatingAiPage || inpaintingAiPage) {
       notify(t('当前已有生图任务正在运行，请等待完成'), 'error');
       return;
@@ -2531,9 +2539,9 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     ));
     const totalCost = zoneCosts.reduce((acc, c) => acc + c, 0);
 
-    if (totalCost > 0) {
+    if (totalCost > 0 || agentMode === 'standard') {
       const approved = await confirmAction({
-        rememberKey: 'comic.ai-page-paid',
+        rememberKey: agentMode === 'standard' ? undefined : 'comic.ai-page-paid',
         rememberScope: { cost: totalCost, model: firstCompiled.params.model, zones: compiledZones.length },
         title: t('确认消耗 Anlas 生成 AI 整页'),
         message: compiledZones.length === 2
@@ -2548,6 +2556,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     const firstWarning = compiledZones.flatMap(z => z.compiled.warnings)[0];
     if (firstWarning) notify(firstWarning);
 
+    if (agentMode && (!studioRef.current || currentDraft.current.id !== draft.id)) return;
     aiCancelRequestedRef.current = false;
     setGeneratingAiPage(true);
 
@@ -2558,7 +2567,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
       let completedCount = 0;
 
       for (let idx = 0; idx < compiledZones.length; idx++) {
-        if (aiCancelRequestedRef.current) break;
+        if (aiCancelRequestedRef.current || (agentMode && currentDraft.current.id !== draft.id)) return;
         const { zone, compiled } = compiledZones[idx];
         const zoneCost = zoneCosts[idx];
         setGeneratingAiZoneIndex(zone.zoneIndex);
@@ -2615,11 +2624,12 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
           });
         }
 
+        if (agentMode && (!studioRef.current || currentDraft.current.id !== draft.id)) return;
         const { session, settle } = beginGenerationSeries({
           scope: COMIC_GEN_SCOPE,
           key: submitKey,
           count: 1,
-          agent: false,
+          agent: Boolean(agentMode),
           descriptor,
         });
         activeSessionRef.current = session;
@@ -2695,6 +2705,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
           showGuideOverlay: false,
         }), true);
         notify(t('AI 整页漫画生成完成，已可叠加气泡嵌字或导出'));
+        return true;
       } else if (nextZoneMap['0']?.url && nextZoneMap['1']?.url) {
         await stitchAndCommitZones(
           nextZoneMap['0'],
@@ -2704,6 +2715,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
             ? t('区 {0} 重画完成并已与另一区无缝重拼', [onlyZoneIndex + 1])
             : t('双区免费生成并无缝拼合完成，整页成品已归档至历史'),
         );
+        return true;
       } else {
         notify(t('已完成区 {0} 生成，可继续点击生成另一区后自动拼合', [(onlyZoneIndex ?? 0) + 1]));
       }
@@ -2729,6 +2741,84 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     novelaiSubscription,
     stitchAndCommitZones,
   ]);
+
+
+  const layoutParameters = {
+    pageId: 'read_comic_page 返回的页面 ID',
+    items: '数组，每项 kind=bubble/text；新建需 x,y（中心 0..1）、text；修改需 id。可设 fontSize、writingMode=horizontal/vertical，气泡另有 width,height,tailX,tailY（0..1）、shape。',
+  };
+  const commitAgentLayout = (args: Record<string, unknown>) => {
+    let ids: string[] = [];
+    let failure: unknown;
+    flushSync(() => applyDraftChange(current => {
+      try {
+        const result = applyComicLayout(current, args, preferredMangaFontId);
+        ids = result.ids;
+        return result.next;
+      } catch (error) {
+        failure = error;
+        return current;
+      }
+    }));
+    if (failure) throw failure;
+    if (!ids.length) throw new Error('未能提交漫画排版，请重新读取');
+    return ids;
+  };
+  useAgentCommand({
+    name: 'read_comic_page', label: '读取漫画页', description: '读取当前页、分格和可编辑图层。detect=true 可识别成图空白气泡。', readOnly: true,
+    scope: () => studioRef.current, parameters: { detect: 'boolean' },
+    execute: async args => ({
+      pageId: draft.id, width: draft.width, height: draft.height, generation: agentRun.current,
+      hasGeneratedImage: Boolean(draft.aiPage.generatedPageImage), story: draft.aiPage.storyPrompt,
+      guidePanels: draft.aiPage.guidePanels, anchors: draft.aiPage.anchors,
+      panels: draft.panels.map(({ id, name, points }) => ({ id, name, points })),
+      bubbles: draft.bubbles.map(({ customImageUrl: _image, ...item }) => item), texts: draft.texts,
+      candidates: args.detect === true && draft.aiPage.generatedPageImage
+        ? prepareBubbleCandidates(await detectWhiteBubblesFromImageUrl(draft.aiPage.generatedPageImage.url, { colorMode: draft.colorMode }), draft.aiPage.anchors, draft.bubbles) : [],
+    }),
+  });
+  useAgentCommand({
+    name: 'apply_comic_layout', label: '漫画嵌字', description: '批量新增或按 ID 调整气泡、文字，一次撤销。对白直接写入气泡 text。',
+    parameters: layoutParameters, scope: () => studioRef.current,
+    execute: args => ({ pageId: args.pageId, ids: commitAgentLayout(args) }),
+  });
+  useAgentCommand({
+    name: 'generate_and_letter_comic', label: '生成漫画并嵌字', description: '在已编排的 AI 漫画页发起一次整页生成，成功后自动应用指定嵌字。读取 read_comic_page.generation 检查结果，禁止重复提交。',
+    parameters: { ...layoutParameters, requestId: '本次生成的唯一请求 ID，重试时沿用' }, scope: () => studioRef.current,
+    execute: args => {
+      if (typeof args.requestId !== 'string' || !args.requestId.trim()) throw new Error('缺少生成请求 ID');
+      if (agentRun.current?.requestId === args.requestId && agentRun.current.pageId === args.pageId) return { ...agentRun.current };
+      if (agentRun.current?.state === 'running' || generatingAiPage || inpaintingAiPage || generatingPanelId) throw new Error('漫画正在生成');
+      if (draft.creationMode !== 'ai-page') throw new Error('请切换到 AI 整页漫画');
+      applyComicLayout(draft, args, preferredMangaFontId);
+      const run = { pageId: draft.id, requestId: args.requestId, state: 'running' } as NonNullable<typeof agentRun.current>;
+      agentRun.current = run;
+      void handleGenerateAiPage(undefined, args.agentPermissionMode).then(done => {
+        if (!done) throw new Error('未完成生成，请查看工坊提示；未执行嵌字');
+        if (!studioRef.current || currentDraft.current.id !== run.pageId) throw new Error('生成后漫画页已切换，未执行嵌字');
+        if (currentDraft.current.bubbles !== draft.bubbles || currentDraft.current.texts !== draft.texts) throw new Error('生成期间文字图层已变化，请读取后重新排版');
+        run.ids = commitAgentLayout(args);
+        run.state = 'succeeded';
+      }).catch(error => { run.state = 'stopped'; run.error = String(error.message || error); });
+      return { ...run };
+    },
+  });
+  useAgentCommand({
+    name: 'inspect_comic_canvas', label: '查看漫画合成预览', description: '用 inspect_current_page_image 的 comic=true 观察嵌字后的真实页面。', parameters: {}, readOnly: true, scope: () => studioRef.current,
+    execute: async () => {
+      const bitmap = await createImageBitmap(await renderComicPageToBlob(draft));
+      try {
+        const ratio = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+        canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('无法读取漫画画布');
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        return { label: draft.title, canvas: { pageId: draft.id, width: draft.width, height: draft.height }, image: { mimeType: 'image/jpeg', data: canvas.toDataURL('image/jpeg', 0.78).split(',')[1] } };
+      } finally { bitmap.close(); }
+    },
+  });
 
   // 空白气泡识别：先在画布弹出可视化候选框供用户勾选与改词，确认后再嵌字
   const handleAutoDetectWhiteBubbles = useCallback(async () => {
@@ -3632,7 +3722,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
   const activeSession = activeSessionRef.current;
 
   return (
-    <div data-agent-view="comic" className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-transparent">
+    <div ref={studioRef} data-agent-view="comic" className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-transparent">
       <ComicToolbar
         draft={draft}
         bookTitle={activeBook?.title}
