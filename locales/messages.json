@@ -22763,6 +22763,18 @@
     "コンテキストの要約がタイムアウトしました。元の会話は保持されています。",
     "문맥 요약 시간이 초과되었습니다. 원래 대화를 유지했습니다."
   ],
+  "上下文摘要达到输出上限，原会话已保留": [
+    "上下文摘要已達輸出上限，原對話已保留",
+    "The summary reached the output limit. The original conversation has been preserved.",
+    "要約が出力上限に達しました。元の会話は保持されています。",
+    "요약이 출력 한도에 도달했습니다. 원래 대화를 유지했습니다."
+  ],
+  "摘要模型返回了工具调用，原会话已保留": [
+    "摘要模型傳回了工具呼叫，原對話已保留",
+    "The summarization model returned a tool call. The original conversation has been preserved.",
+    "要約モデルがツール呼び出しを返しました。元の会話は保持されています。",
+    "요약 모델이 도구 호출을 반환했습니다. 원래 대화를 유지했습니다."
+  ],
   "上下文摘要未完整生成，原会话已保留": [
     "上下文摘要未完整生成，原對話已保留",
     "The context summary was incomplete. The original conversation has been preserved.",

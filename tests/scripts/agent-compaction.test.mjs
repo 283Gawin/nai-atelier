@@ -62,7 +62,7 @@ test('摘要失败、输出截断、空内容及取消不产出半成品且不�
       if (mode === 'abort') controller.abort(new DOMException('合成取消', 'AbortError'));
       return { role: 'assistant', content: [{ type: 'text', text: mode === 'empty' ? '' : '不完整摘要' }], stopReason: mode === 'error' ? 'error' : mode === 'length' ? 'length' : 'stop', errorMessage: 'synthetic failure', usage: {} };
     } };
-    await assert.rejects(compactAgentMessages({ messages, models, model, signal: controller.signal, estimateTokens }));
+    await assert.rejects(compactAgentMessages({ messages, models, model, signal: controller.signal, estimateTokens }), mode === 'length' ? /上下文摘要达到输出上限/ : undefined);
     assert.deepEqual(messages, original);
     assert.ok(calls <= 2);
   }

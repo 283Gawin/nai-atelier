@@ -2044,6 +2044,7 @@ test('Pi压缩：手动摘要重开恢复边界，后续工具checkpoint不覆�
     assert.ok(persisted.compaction.firstKeptMessageIndex > 0 && persisted.compaction.firstKeptMessageIndex < before.length);
     assert.ok(compacted.context.afterTokens < compacted.context.beforeTokens);
     assert.equal(requests.every(request => !request.tools?.length), true);
+    for (const request of requests) assert.equal(request.max_completion_tokens ?? request.max_tokens, 8192, '长窗口摘要可用到此模型的输出上限');
     assert.equal(JSON.stringify(requests).includes('historical snapshot only'), false);
     const restored = new PromptAgentService({ lanSecret: 'synthetic', configFile: service.isolatedRoot }); await restored.init();
     restored.appendAuditLog = async () => {};
@@ -2079,7 +2080,7 @@ test('Pi压缩：摘要失败或取消保留原文与旧摘要，不执行历史
       assert.equal(JSON.parse(options.body).tools?.length || 0, 0);
       return syntheticAgentStream({ id: 'forbidden-summary-tool', tool: 'request_generation', args: { count: 1 } });
     };
-    await assert.rejects(service.compactSession(session.id), /摘要未完整生成/);
+    await assert.rejects(service.compactSession(session.id), /摘要模型返回了工具调用/);
     assert.deepEqual(await service.readSession(session.id), original);
     const controller = new AbortController();
     let started;
