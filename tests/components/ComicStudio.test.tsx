@@ -11,6 +11,7 @@ import * as generationSeries from '../../services/generationSeries';
 import * as naiKeyPool from '../../services/naiKeyPool';
 import * as naiService from '../../services/naiService';
 import { executeAgentCommand } from '../../services/agentCommands';
+import { operateAgentPage, readAgentPage } from '../../services/agentWorkspace';
 import { promptAgentService } from '../../services/promptAgent';
 import type { PromptChain } from '../../types';
 
@@ -73,6 +74,43 @@ describe('ComicStudio Phase 1 redesigned 4-block workbench', () => {
     );
     return { notify };
   };
+
+  it('lets either assistant session switch templates and address the same prompt editors by panel ID', async () => {
+    vi.spyOn(comicBookshelfService, 'loadBooks').mockResolvedValue({ books: [], syncedToServer: false });
+    renderStudio();
+    const read = () => executeAgentCommand(document.body, 'read_comic_page', { templates: true }, true) as Promise<{
+      pageId: string; creationMode: string; templates: { id: string }[]; panels: { id: string }[];
+    }>;
+    const { pageId, templates } = await read();
+    expect(templates).toContainEqual(expect.objectContaining({ id: 'two-horizontal' }));
+    const apply = (args: Record<string, unknown>) => executeAgentCommand(document.body, 'apply_comic_template', { pageId, ...args }, false);
+    const edit = (args: Record<string, unknown>, readOnly = false) => executeAgentCommand(document.body, 'edit_comic_panel', { pageId, ...args }, readOnly);
+    await apply({ templateId: 'two-horizontal', mode: 'manual' });
+    const { panels } = await read();
+    expect(panels).toHaveLength(2);
+    for (const [index, agentSessionId, prompt] of [[0, 'first', 'rain'], [1, 'second', 'sun']] as const) {
+      const page = readAgentPage();
+      expect(page.commands?.some(cmd => cmd.name === 'edit_comic_panel')).toBe(true);
+      const receipt = await operateAgentPage({
+        action: 'command', command: 'edit_comic_panel', agentSessionId, snapshotId: page.snapshotId,
+        args: { pageId, mode: 'manual', panelId: panels[index].id, prompt },
+      });
+      expect(receipt.result).toMatchObject({ pageId, mode: 'manual', panelId: panels[index].id, updated: ['prompt'] });
+    }
+    expect((screen.getByRole('combobox', { name: '本格画面描述' }) as HTMLInputElement).value).toBe('sun');
+    await edit({ mode: 'manual', panelId: panels[0].id });
+    expect((screen.getByRole('combobox', { name: '本格画面描述' }) as HTMLInputElement).value).toBe('rain');
+    await expect(edit({ mode: 'ai-page' }, true)).rejects.toThrow('只读');
+    await edit({ mode: 'ai-page' });
+    const applied = await apply({ mode: 'ai-page', templateId: 'two-vertical' }) as { panelIds: string[] };
+    await edit({ mode: 'ai-page', panelId: applied.panelIds[1], summary: '第二格', visualNote: 'wide shot' });
+    expect((screen.getByPlaceholderText('中文镜头剧情摘要') as HTMLInputElement).value).toBe('第二格');
+    expect((screen.getByPlaceholderText(/英文机位/) as HTMLInputElement).value).toBe('wide shot');
+    await expect(edit({ mode: 'manual', panelId: 'stale' })).rejects.toThrow('画格');
+    await expect(apply({ mode: 'manual', templateId: 'two-horizontal' })).rejects.toThrow('模式');
+    await expect(edit({ pageId: 'old-page', mode: 'manual' })).rejects.toThrow('切换');
+    expect((await read()).creationMode).toBe('ai-page');
+  });
 
   it('lets the assistant position lettering, undo the batch and reject a stale page', async () => {
     vi.spyOn(comicBookshelfService, 'loadBooks').mockResolvedValue({ books: [], syncedToServer: false });

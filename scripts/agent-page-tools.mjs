@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 接收助手操作参数和当前页面连接。
+ * [OUTPUT]: 提供页面读取、操作与图像观察工具。
+ * [POS]: 校验页面回执，把工具请求转给当前工作台。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { Type } from '@earendil-works/pi-ai';
 const result = page => {
   const text = JSON.stringify(page);
@@ -32,7 +38,7 @@ export const createAgentPageTools = (project, permissionMode, imageInput = false
     name: 'operate_current_page', label: '操作当前页面', description: '使用最新 snapshotId/controlId 操作。select 使用读取到的真实 value，check 明确指定 checked，不重复切换。fill 自动提交失焦；press 支持 Enter/Escape/Tab/方向键；scroll 可滚动当前区域或定位控件；wait 配合 expect 等待具体状态。click 后请检查 verification，unchanged 不代表成功，先读取/等待，不盲目再次点击。页面变化必须重新读取。copy_image 暂存当前图片原始字节，paste_image 把暂存图片交给上传入口，可跨页面转用；临时图片不冒充系统剪贴板。导出后 exports 列表提供实际副本，可用 save_page_export_to_folder 落盘。普通查看、资料保存、导入入口可直接操作；付费生成、危险确认、密钥及授权由用户批准或业务工具完成。每次核对 notifications，页面变化不等于业务成功。',
     parameters: Type.Object({
       action: Type.Union(['click', 'fill', 'select', 'check', 'navigate', 'scroll', 'press', 'hover', 'wait', 'command', 'drag', 'double_click', 'copy_image', 'paste_image'].map(value => Type.Literal(value))),
-      command: Type.Optional(Type.String({ description: '使用当前页面 commands 列表中的实际操作名；实验室画布用 edit_image_canvas；漫画页用 read_comic_page、apply_comic_layout、generate_and_letter_comic。' })), args: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+      command: Type.Optional(Type.String({ description: '使用当前页面 commands 列表中的实际操作名；实验室画布用 edit_image_canvas；漫画页用 read_comic_page 查画格和模板，apply_comic_template 套模板，edit_comic_panel 切格及填写提示词，apply_comic_layout 嵌字。' })), args: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
       delta: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number() })),
       snapshotId: Type.Optional(Type.String()), controlId: Type.Optional(Type.String()), value: Type.Optional(Type.String()), values: Type.Optional(Type.Array(Type.String())), checked: Type.Optional(Type.Boolean()), commit: Type.Optional(Type.Boolean({ description: '默认提交并失焦；需要继续选择补全候选时设为 false 保持焦点' })),
       view: Type.Optional(Type.Union(['list', 'characters', 'content-library', 'prompts', 'library', 'aitag', 'danbooru', 'pixiv', 'codex', 'inspiration', 'history', 'playground', 'comic', 'roll'].map(value => Type.Literal(value)))),

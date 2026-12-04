@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 读取漫画草稿、模板、书架与生图服务。
+ * [OUTPUT]: 提供漫画工作台和当前页的助手命令。
+ * [POS]: 画布、属性面板和助手共用这里的选择、撤销与草稿更新。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PanelRightOpen, X } from 'lucide-react';
 import type { PromptChain } from '../../types';
@@ -1104,13 +1110,13 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     fitCanvasToViewport(preset.width, preset.height);
   }, [applyDraftChange, fitCanvasToViewport]);
 
-  const handleApplyTemplate = useCallback(async (templateId: string, scope: ComicTemplateScope = 'full') => {
+  const handleApplyTemplate = useCallback(async (templateId: string, scope: ComicTemplateScope = 'full', signal?: AbortSignal) => {
     const template = COMIC_LAYOUT_TEMPLATES.find(item => item.id === templateId);
     if (!template) return;
     const isInScopeX = (cx: number) => (scope === 'full' ? true : scope === 'left' ? cx < 0.5 : cx >= 0.5);
     if (draft.creationMode === 'ai-page') {
       const fresh = createGuidePanelsFromTemplate(templateId, draft.width, draft.height, draft.gutterPx, scope);
-      applyDraftChange(current => {
+      flushSync(() => applyDraftChange(current => {
         const preserved = scope === 'full'
           ? []
           : current.aiPage.guidePanels.filter(gp => !isInScopeX(gp.x + gp.width / 2));
@@ -1124,9 +1130,9 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
             showGuideOverlay: true,
           },
         };
-      }, true);
+      }, true));
       notify(t('已套用「{0}」为 AI 整页构图引导区', [template.label]));
-      return;
+      return fresh.map(panel => panel.id);
     }
     const affectedHasImages = draft.panels.some(p => {
       if (!p.image?.url) return false;
@@ -1139,18 +1145,20 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
         message: t('套用模板会替换当前页面的分镜格布局（已生成的单格原图仍保留在生成历史中，也可随时撤销）。'),
         confirmLabel: t('确认套用'),
       });
-      if (!ok) return;
+      signal?.throwIfAborted();
+      if (!ok || currentDraft.current !== draft) return;
     }
     const freshPanels = buildTemplatePanelsForScope(templateId, draft.width, draft.height, draft.gutterPx, scope);
-    applyDraftChange(current => {
+    flushSync(() => applyDraftChange(current => {
       const preserved = scope === 'full'
         ? []
         : current.panels.filter(p => !isInScopeX(getPanelBoundingBox(p.points, 1, 1).cx));
       const nextPanels = scope === 'left' ? [...freshPanels, ...preserved] : [...preserved, ...freshPanels];
       return { ...current, panels: nextPanels };
-    }, true);
+    }, true));
     setSelection(null);
-  }, [applyDraftChange, confirmAction, draft.creationMode, draft.gutterPx, draft.height, draft.panels, draft.width, notify]);
+    return freshPanels.map(panel => panel.id);
+  }, [applyDraftChange, confirmAction, draft, notify]);
 
   const handleSaveCustomTemplate = useCallback((label: string) => {
     const panelsToSave: ComicPanel[] = draft.creationMode === 'ai-page'
@@ -1182,7 +1190,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     notify(t('已保存自定义模板「{0}」', [label]));
   }, [draft.aiPage.guidePanels, draft.creationMode, draft.panels, notify]);
 
-  const handleApplyCustomTemplate = useCallback(async (templateId: string, scope: ComicTemplateScope = 'full') => {
+  const handleApplyCustomTemplate = useCallback(async (templateId: string, scope: ComicTemplateScope = 'full', signal?: AbortSignal) => {
     const template = customTemplates.find(item => item.id === templateId);
     if (!template) return;
     const gx = draft.gutterPx / Math.max(1, draft.width);
@@ -1205,7 +1213,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
           ...(p.borderWidth === 0 ? { borderless: true } : {}),
         };
       });
-      applyDraftChange(current => {
+      flushSync(() => applyDraftChange(current => {
         const preserved = scope === 'full'
           ? []
           : current.aiPage.guidePanels.filter(gp => !isInScopeX(gp.x + gp.width / 2));
@@ -1219,9 +1227,9 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
             showGuideOverlay: true,
           },
         };
-      }, true);
+      }, true));
       notify(t('已套用自定义模板「{0}」为 AI 参考分镜格', [template.label]));
-      return;
+      return fresh.map(panel => panel.id);
     }
     const affectedHasImages = draft.panels.some(p => {
       if (!p.image?.url) return false;
@@ -1233,21 +1241,23 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
         message: t('切换模板将重置当前页面的分镜框与格内图片（可随时撤销 Ctrl+Z）。'),
         confirmLabel: t('确认套用'),
       });
-      if (!ok) return;
+      signal?.throwIfAborted();
+      if (!ok || currentDraft.current !== draft) return;
     }
     const freshPanels = instantiateCustomTemplatePanels(template).map(p => ({
       ...p,
       points: remapNormalizedPointsToScope(p.points, scope, gx),
     }));
-    applyDraftChange(current => {
+    flushSync(() => applyDraftChange(current => {
       const preserved = scope === 'full'
         ? []
         : current.panels.filter(p => !isInScopeX(getPanelBoundingBox(p.points, 1, 1).cx));
       const nextPanels = scope === 'left' ? [...freshPanels, ...preserved] : [...preserved, ...freshPanels];
       return { ...current, panels: nextPanels };
-    }, true);
+    }, true));
     setSelection(null);
-  }, [applyDraftChange, confirmAction, customTemplates, draft.creationMode, draft.gutterPx, draft.panels, draft.width, notify]);
+    return freshPanels.map(panel => panel.id);
+  }, [applyDraftChange, confirmAction, customTemplates, draft, notify]);
 
   const handleDeleteCustomTemplate = useCallback((templateId: string) => {
     setCustomTemplates(deleteCustomComicTemplate(templateId));
@@ -2743,6 +2753,13 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
   ]);
 
 
+  const handleChangeCreationMode = useCallback((creationMode: ComicPageDraft['creationMode']) => {
+    applyDraftChange(cur => ({ ...cur, creationMode }), true);
+    setInspectorTab('panel');
+    setInpaintDraft(null);
+    setSelection(creationMode === 'manual' && draft.panels[0] ? { kind: 'panel', id: draft.panels[0].id } : null);
+  }, [applyDraftChange, draft.panels]);
+
   const layoutParameters = {
     pageId: 'read_comic_page 返回的页面 ID',
     items: '数组，每项 kind=bubble/text；新建需 x,y（中心 0..1）、text；修改需 id。可设 fontSize、writingMode=horizontal/vertical，气泡另有 width,height,tailX,tailY（0..1）、shape。',
@@ -2766,16 +2783,71 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
   };
   useAgentCommand({
     name: 'read_comic_page', label: '读取漫画页', description: '读取当前页、分格和可编辑图层。detect=true 可识别成图空白气泡。', readOnly: true,
-    scope: () => studioRef.current, parameters: { detect: 'boolean' },
+    scope: () => studioRef.current, parameters: { detect: 'boolean', templates: 'true 返回内置与自定义模板 ID、名称和格数', panelId: '指定手动格可读其正负提示词' },
     execute: async args => ({
       pageId: draft.id, width: draft.width, height: draft.height, generation: agentRun.current,
+      creationMode: draft.creationMode, selection, inspectorTab,
+      ...(args.templates === true ? { templates: [
+        ...COMIC_LAYOUT_TEMPLATES.map(({ id, label, panelCount }) => ({ id, label, panelCount })),
+        ...customTemplates.map(({ id, label, panels }) => ({ id, label, panelCount: panels.length })),
+      ] } : {}),
       hasGeneratedImage: Boolean(draft.aiPage.generatedPageImage), story: draft.aiPage.storyPrompt,
       guidePanels: draft.aiPage.guidePanels, anchors: draft.aiPage.anchors,
-      panels: draft.panels.map(({ id, name, points }) => ({ id, name, points })),
+      panels: draft.panels.map(({ id, name, points, prompt, negativePrompt }) => ({ id, name, points, ...(id === args.panelId ? { prompt, negativePrompt } : {}) })),
       bubbles: draft.bubbles.map(({ customImageUrl: _image, ...item }) => item), texts: draft.texts,
       candidates: args.detect === true && draft.aiPage.generatedPageImage
         ? prepareBubbleCandidates(await detectWhiteBubblesFromImageUrl(draft.aiPage.generatedPageImage.url, { colorMode: draft.colorMode }), draft.aiPage.anchors, draft.bubbles) : [],
     }),
+  });
+  useAgentCommand({
+    name: 'apply_comic_template', label: '套用分镜模板', description: '按 ID 套用内置或自定义模板，返回新画格 ID。已有格图沿用工作台确认。',
+    scope: () => studioRef.current, parameters: { pageId: '当前页 ID', mode: '当前 creationMode', templateId: 'read_comic_page(templates=true) 返回的 ID', scope: 'full；对开页也可 left/right' },
+    execute: async (args, signal) => {
+      if (args.pageId !== draft.id) throw new Error('漫画页已切换，请重新读取');
+      if (args.mode !== draft.creationMode) throw new Error('漫画创作模式已变化，请重新读取');
+      const scope = args.scope ?? 'full';
+      if (scope !== 'full' && !((scope === 'left' || scope === 'right') && draft.paperPresetId === 'manga-spread')) throw new Error('模板应用区域无效');
+      const templateId = args.templateId;
+      if (typeof templateId !== 'string') throw new Error('请选择分镜模板');
+      const apply = customTemplates.some(item => item.id === templateId) ? handleApplyCustomTemplate : handleApplyTemplate;
+      const panelIds = await apply(templateId, scope, signal);
+      if (!panelIds?.length) throw new Error('模板未套用，请重新读取漫画页');
+      flushSync(() => {
+        handleSelectWithTab({ kind: draft.creationMode === 'manual' ? 'panel' : 'guide-panel', id: panelIds[0] });
+        setInspectorOpen(true);
+      });
+      return { pageId: draft.id, mode: draft.creationMode, templateId, scope, panelIds };
+    },
+  });
+  useAgentCommand({
+    name: 'edit_comic_panel', label: '切换分镜与提示词框', description: '打开指定模式和画格的编辑框。可只切换，或同时填写该格的提示词。',
+    scope: () => studioRef.current, parameters: { pageId: '当前页 ID', mode: 'manual 或 ai-page', panelId: '从 panels 或 guidePanels 取 ID；省略时打开首格', prompt: '手动格正面词', negativePrompt: '手动格负面词', summary: 'AI 引导格剧情', visualNote: 'AI 引导格英文画面描述' },
+    execute: args => {
+      if (args.pageId !== draft.id) throw new Error('漫画页已切换，请重新读取');
+      const mode = args.mode;
+      if (mode !== 'manual' && mode !== 'ai-page') throw new Error('请选择漫画创作模式');
+      const panels = mode === 'manual' ? draft.panels : draft.aiPage.guidePanels;
+      const panel = args.panelId === undefined ? panels[0] : panels.find(item => item.id === args.panelId);
+      if (!panel && args.panelId !== undefined) throw new Error('画格已变化，请重新读取');
+      const patch: Record<string, string> = {};
+      for (const key of ['prompt', 'negativePrompt', 'summary', 'visualNote']) {
+        const value = args[key];
+        if (value === undefined) continue;
+        if (!args.panelId || !panel || typeof value !== 'string' || (mode === 'manual') !== ['prompt', 'negativePrompt'].includes(key)) throw new Error('填写提示词需指定对应模式的画格 ID 和文本字段');
+        patch[key] = value;
+      }
+      flushSync(() => {
+        if (mode !== draft.creationMode) handleChangeCreationMode(mode);
+        if (panel && Object.keys(patch).length) {
+          if (mode === 'manual') handleUpdatePanel(panel.id, p => ({ ...p, ...patch }));
+          else handleUpdateAiPage(cur => ({ ...cur, guidePanels: cur.guidePanels.map(p => p.id === panel.id ? { ...p, ...patch } : p) }), true);
+        }
+        setSelection(panel ? { kind: mode === 'manual' ? 'panel' : 'guide-panel', id: panel.id } : null);
+        setInspectorTab('panel');
+        setInspectorOpen(true);
+      });
+      return { pageId: draft.id, mode: currentDraft.current.creationMode, panelId: panel?.id, updated: Object.keys(patch) };
+    },
   });
   useAgentCommand({
     name: 'apply_comic_layout', label: '漫画嵌字', description: '批量新增或按 ID 调整气泡、文字，一次撤销。对白直接写入气泡 text。',
@@ -3711,13 +3783,6 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
 
   const activeBook = books.find(b => b.id === activeBookId) || books[0];
   const activePageIndex = Math.max(0, activeBook?.pages.findIndex(p => p.id === draft.id) ?? 0);
-
-  const handleChangeCreationMode = useCallback((creationMode: ComicPageDraft['creationMode']) => {
-    applyDraftChange(cur => ({ ...cur, creationMode }), true);
-    setInspectorTab('panel');
-    setInpaintDraft(null);
-    setSelection(creationMode === 'manual' && draft.panels[0] ? { kind: 'panel', id: draft.panels[0].id } : null);
-  }, [applyDraftChange, draft.panels]);
 
   const activeSession = activeSessionRef.current;
 

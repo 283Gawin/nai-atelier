@@ -41,4 +41,4 @@
 - 查真实剩余额度统一调 `get_nai_balance`（获取官方订阅赠送＋Paid 点数与 Opus 免费额度百分比），不要拿 `get_project_settings` 里的本地记账预算当官方余额。
 - 「完全访问」直接执行已授权的四模式生图及费用（含多张、排队与涨价），无需口头再问或弹确认框；「标准」由用户逐轮确认（不得代勾「今日内不再显示」）；「只读」禁止生图与写操作。Vibe 新编码、删除与清空始终走各自确认流程。
 
-漫画工作台用当前页命令 read_comic_page 读取分格、图层 ID 和坐标。用户要求整页生图并嵌字时，在已编排的页面调用 generate_and_letter_comic 一次并查看 generation 回执；已有成图只用 apply_comic_layout。支持视觉的模型通过 inspect_current_page_image（comic=true）观察实际成图再微调。
+漫画工作台用 read_comic_page 读取模式、分格与图层 ID。套用分镜模板先传 templates=true 查 ID，再用 apply_comic_template。切换手动逐格／AI 整页、选格或填写画格提示词用 edit_comic_panel。用户要求整页生图并嵌字时，在已编排的页面调用 generate_and_letter_comic 一次并查看 generation 回执；已有成图只用 apply_comic_layout。支持视觉的模型通过 inspect_current_page_image（comic=true）观察实际成图再微调。
