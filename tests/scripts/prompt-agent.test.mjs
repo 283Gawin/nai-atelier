@@ -977,6 +977,21 @@ test('工具历史按实际回执展示失败和中断', () => isolated(async se
 }));
 const customInput = (id = 'custom-synthetic-a') => ({ id, name: 'synthetic', baseUrl: 'http://127.0.0.1:1234/v1', models: [{ id: 'a' }, { id: 'b' }] });
 
+test('漫画切页工具只读时一次切到目标页并校验回执', () => isolated(async service => {
+  service.config.permissionMode = 'read_only';
+  const result = { bookId: 'book', pageId: 'first', pageNumber: 1, pageCount: 2 };
+  const commands = [{ name: 'switch_comic_page' }], operations = [];
+  const tool = service.createTools({ params: {} }, {}, () => {}, { requestUI: async op => {
+    operations.push(op);
+    return { view: 'comic', controls: [], commands, snapshotId: 's', result };
+  } }).find(t => t.name === 'switch_comic_page');
+  assert.deepEqual((await tool.execute('t', { pageNumber: 1 })).details, result);
+  assert.deepEqual(operations.filter(op => op.action !== 'read').map(op => [op.action, op.command, op.args]), [
+    ['command', 'switch_comic_page', { pageNumber: 1 }],
+  ]);
+  await assert.rejects(tool.execute('t', { pageId: 'second' }), /回执/);
+}));
+
 test('漫画分镜工具一次派发结构化编排，转交模型与写入回执，只读时拒绝', () => isolated(async service => {
   const result = { pageId: 'p', model: 'storyboard-model', panels: [{ id: 'panel', summary: '雨景' }], anchors: [] };
   const commands = [{ name: 'plan_comic_storyboard' }], calls = [];
@@ -1289,7 +1304,7 @@ test('会话落盘与历史接口不保存或返回费用，仅保留 Token 和�
 test('只读在工具执行层阻止整个修改集合，完全访问创建图片目录不弹确认', () => isolated(async service => {
   await service.setPermissionMode('read_only'); const events = [], requests = [];
   const tools = service.createTools({ params: {} }, {}, event => events.push(event), { agentSessionId: 's', requestJson: async path => { requests.push(path); return {}; } }, {});
-  const readTool = name => isAgentReadTool(name) || ['request_user_input', 'enable_tool_group', 'navigate_view', 'open_settings'].includes(name);
+  const readTool = name => isAgentReadTool(name) || ['request_user_input', 'enable_tool_group', 'navigate_view', 'open_settings', 'switch_comic_page'].includes(name);
   const mutations = tools.filter(tool => !readTool(tool.name)); assert.ok(mutations.length > 20);
   for (const tool of mutations) await assert.rejects(tool.execute('t', {}), /只读/);
   assert.equal(requests.length, 0); assert.equal(events.length, 0);

@@ -5787,6 +5787,18 @@ export class PromptAgentService {
         },
       },
       {
+        name: 'switch_comic_page', label: '切换漫画页',
+        description: '在当前漫画作品中按页码或页面 ID 打开一页。P01 对应 pageNumber=1。返回实际页码和页面 ID，跨页编辑前先切页。',
+        parameters: Type.Object({ pageNumber: Type.Optional(Type.Integer({ minimum: 1 })), pageId: Type.Optional(Type.String()), bookId: Type.Optional(Type.String()) }),
+        execute: async (_id, args) => {
+          const { result } = await runPageCommand('switch_comic_page', args, 'comic');
+          if (!result?.pageId || !Number.isSafeInteger(result.pageNumber) || result.pageNumber < 1 ||
+              (args.pageId !== undefined && args.pageId !== result.pageId) || (args.pageNumber !== undefined && args.pageNumber !== result.pageNumber) ||
+              (args.bookId !== undefined && args.bookId !== result.bookId)) throw new Error('未收到目标漫画页的切换回执，请重新读取漫画页');
+          return { content: jsonText(result), details: result };
+        },
+      },
+      {
         name: 'plan_comic_storyboard', label: 'AI 编排漫画分镜',
         description: '用户要求 AI 分镜时，调用漫画工作台已配置的分镜模型一次。传剧情和可选模板或目标格数，结果写入当前漫画页，返回画格和锚点。会使用文本模型，不执行生图。',
         parameters: Type.Object({
@@ -6072,7 +6084,7 @@ export class PromptAgentService {
       },
     ].map(tool => ({ ...tool, execute: async (...args) => {
       if (tool.name === 'operate_current_page' && args[1]?.action === 'command' && args[1]?.command === 'restore_prompt_version') throw new Error('恢复旧稿请使用restore_prompt_version业务工具核验本对话版本');
-      const readOnly = isAgentReadTool(tool.name) || ['request_user_input', 'enable_tool_group', 'navigate_view', 'open_settings'].includes(tool.name) || tool.name === 'operate_current_page' && ['navigate', 'scroll', 'hover', 'press', 'click', 'wait', 'command', 'copy_image', 'double_click', 'select'].includes(args[1]?.action) || tool.name === 'request_local_image_folder_access' && args[1]?.access === 'read' || tool.name === 'run_roll_series' && args[1]?.stop === true;
+      const readOnly = isAgentReadTool(tool.name) || ['request_user_input', 'enable_tool_group', 'navigate_view', 'open_settings', 'switch_comic_page'].includes(tool.name) || tool.name === 'operate_current_page' && ['navigate', 'scroll', 'hover', 'press', 'click', 'wait', 'command', 'copy_image', 'double_click', 'select'].includes(args[1]?.action) || tool.name === 'request_local_image_folder_access' && args[1]?.access === 'read' || tool.name === 'run_roll_series' && args[1]?.stop === true;
       if (this.config.permissionMode === 'read_only' && !readOnly) throw new Error('当前为只读权限，不能修改项目、生成或保存图片；请由用户在权限菜单切换档位');
       const editsPagePrompt = tool.name === 'operate_current_page' && ['fill', 'press', 'click', 'select', 'check', 'command', 'drag', 'paste_image'].includes(args[1]?.action);
       const editsPrompt = ['update_prompts', 'set_characters', 'set_prompt_modules'].includes(tool.name) || editsPagePrompt;

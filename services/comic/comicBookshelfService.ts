@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 读取漫画书架缓存与本地服务接口。
+ * [OUTPUT]: 保存书架、当前页指针与作品修改。
+ * [POS]: 同一工作台按操作顺序提交作品，防止旧页覆盖新页。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import {
   createComicBook,
   DEFAULT_COMIC_BOOK_ID,
@@ -79,6 +85,14 @@ export const createDefaultSketchbook = (): ComicBook => {
   });
 };
 
+let pendingWrite: Promise<void> = Promise.resolve();
+
+function enqueueWrite<T>(write: () => Promise<T>): Promise<T> {
+  const next = pendingWrite.then(write);
+  pendingWrite = next.then(() => {}, () => {});
+  return next;
+}
+
 export const comicBookshelfService = {
   /** 从后端 D1 加载书架；后端未重启或离线时自动降级本地缓存并保证自带「速写单页集」。 */
   loadBooks: async (): Promise<{ books: ComicBook[]; syncedToServer: boolean }> => {
@@ -115,7 +129,7 @@ export const comicBookshelfService = {
     return { books: fallback, syncedToServer: false };
   },
 
-  saveBook: async (book: ComicBook): Promise<{ book: ComicBook; syncedToServer: boolean; error?: string }> => {
+  saveBook: async (book: ComicBook): Promise<{ book: ComicBook; syncedToServer: boolean; error?: string }> => enqueueWrite(async () => {
     const normalized = normalizeBook(book);
     try {
       const response = await fetch(`/api/comic-books/${encodeURIComponent(normalized.id)}`, {
@@ -136,9 +150,9 @@ export const comicBookshelfService = {
       // 回落本地缓存
     }
     return { book: normalized, syncedToServer: false };
-  },
+  }),
 
-  deleteBook: async (bookId: string): Promise<boolean> => {
+  deleteBook: async (bookId: string): Promise<boolean> => enqueueWrite(async () => {
     try {
       const response = await fetch(`/api/comic-books/${encodeURIComponent(bookId)}`, {
         method: 'DELETE',
@@ -147,5 +161,5 @@ export const comicBookshelfService = {
     } catch {
       return false;
     }
-  },
+  }),
 };

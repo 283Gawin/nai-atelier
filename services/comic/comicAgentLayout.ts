@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 读取漫画页和按图层 ID 指定的嵌字操作。
+ * [OUTPUT]: 返回编辑后的页面与图层 ID。
+ * [POS]: 工作台在写入前校验目标页。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { createUuid } from '../id';
 import { COMIC_BUBBLE_SHAPES } from './comicArtwork';
 import { resolveEffectiveLayerProps } from './comicLayers';
@@ -11,7 +17,7 @@ function numberIn(value: unknown, min: number, max: number, field: string) {
 }
 
 export function applyComicLayout(page: ComicPageDraft, args: Record<string, unknown>, font: string) {
-  if (page.id !== args.pageId) throw new Error('漫画页已切换，请重新读取');
+  if (page.id !== args.pageId) throw new Error('当前页与目标页不同，请先用 switch_comic_page 切换到目标页');
   if (!Array.isArray(args.items) || !args.items.length || args.items.length > 100) throw new Error('请提供 1 至 100 个嵌字操作');
   const bubbles = [...page.bubbles], texts = [...page.texts];
   const ids: string[] = [];

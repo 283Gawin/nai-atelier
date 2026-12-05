@@ -75,6 +75,39 @@ describe('ComicStudio Phase 1 redesigned 4-block workbench', () => {
     return { notify };
   };
 
+  it('switches P02 to P01 with the page strip closed and preserves edits during a rapid round trip', async () => {
+    vi.spyOn(comicBookshelfService, 'loadBooks').mockResolvedValue({ books: [], syncedToServer: false });
+    vi.spyOn(comicBookshelfService, 'saveBook').mockImplementation(async book => ({ book, syncedToServer: true }));
+    renderStudio();
+    const read = () => executeAgentCommand(document.body, 'read_comic_page', {}, true) as Promise<{
+      bookId: string; pageId: string; pageNumber: number; texts: { text: string }[];
+    }>;
+    const go = (args: Record<string, unknown>) => operateAgentPage({
+      action: 'command', command: 'switch_comic_page', snapshotId: readAgentPage().snapshotId, permissionMode: 'read_only', args,
+    });
+    const letter = (pageId: string, text: string) => executeAgentCommand(document.body, 'apply_comic_layout', {
+      pageId, items: [{ kind: 'text', x: 0.5, y: 0.5, text }],
+    }, false);
+    const first = await read();
+    fireEvent.click(within(screen.getByLabelText('作品组漫画列表')).getByRole('button', { name: /新建一页/ }));
+    const second = await read();
+    expect(second.pageNumber).toBe(2);
+    expect(screen.getByRole('button', { name: '切换到 P02' }).getAttribute('aria-current')).toBe('page');
+    fireEvent.click(screen.getByRole('button', { name: '收起漫画页条' }));
+    await letter(second.pageId, '第二页对白');
+    expect((await go({ pageNumber: 1 })).result).toMatchObject({ bookId: first.bookId, pageId: first.pageId, pageNumber: 1, pageCount: 2 });
+    expect(await read()).toMatchObject({ pageId: first.pageId, texts: [] });
+    await expect(letter(second.pageId, '错误目标')).rejects.toThrow('切换');
+    for (const args of [{}, { pageNumber: 0 }, { pageNumber: 3 }, { pageId: 'missing' }, { pageNumber: 2, pageId: first.pageId }, { pageNumber: 2, bookId: 'other' }]) {
+      await expect(go(args)).rejects.toThrow();
+    }
+    await letter(first.pageId, '第一页对白');
+    await go({ pageId: second.pageId });
+    expect(await read()).toMatchObject({ pageNumber: 2, texts: [{ text: '第二页对白' }] });
+    await go({ pageNumber: 1 });
+    expect(await read()).toMatchObject({ pageNumber: 1, texts: [{ text: '第一页对白' }] });
+  });
+
   it('lets either assistant session switch templates and address the same prompt editors by panel ID', async () => {
     vi.spyOn(comicBookshelfService, 'loadBooks').mockResolvedValue({ books: [], syncedToServer: false });
     renderStudio();

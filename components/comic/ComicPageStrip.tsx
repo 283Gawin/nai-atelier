@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 读取作品页序、预览图和当前页 ID。
+ * [OUTPUT]: 提供可按页码选择的缩略图与书页操作。
+ * [POS]: 通过工作台的切页入口更新画布。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
@@ -190,9 +196,17 @@ export const ComicPageStrip: React.FC<ComicPageStripProps> = ({
               >
                 <div
                   className="mobile-gallery-frame relative aspect-[3/4] w-full cursor-pointer overflow-hidden bg-gray-50 dark:bg-gray-900"
-                  onClick={() => onSelectPage(book.id, page.id)}
                 >
-                  <ComicPageThumbVisual page={page} />
+                  <button
+                    type="button"
+                    aria-label={t('切换到 {0}', [pageTag])}
+                    aria-current={isActive ? 'page' : undefined}
+                    data-agent-action="browse"
+                    className="absolute inset-0 h-full w-full focus-visible:outline-offset-[-3px]"
+                    onClick={() => onSelectPage(book.id, page.id)}
+                  >
+                    <ComicPageThumbVisual page={page} />
+                  </button>
 
                   {/* 左上页码标记 */}
                   <span

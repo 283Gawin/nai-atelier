@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取漫画草稿、模板、书架与生图服务。
- * [OUTPUT]: 提供漫画工作台和当前页的助手命令。
+ * [OUTPUT]: 提供漫画工作台、作品内切页和当前页的助手命令。
  * [POS]: 画布、属性面板和助手共用这里的选择、撤销与草稿更新。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -2167,7 +2167,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     anchors: { id: string; kind: string; label: string }[];
   } } | null>(null);
   const handlePlanAiStoryboard = async (args: Record<string, unknown> = {}, signal?: AbortSignal) => {
-    if (args.pageId !== undefined && args.pageId !== draft.id) throw new Error('漫画页已切换，请重新读取');
+    if (args.pageId !== undefined && args.pageId !== draft.id) throw new Error('当前页与目标页不同，请先用 switch_comic_page 切换到目标页');
     const last = storyboardReceipt.current;
     if (last && last.operationId === args.operationId && last.result.pageId === draft.id) {
       if (last.aiPage !== draft.aiPage) throw new Error('此请求已完成，分镜随后有修改，请读取当前漫画页');
@@ -2792,6 +2792,8 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     setSelection(creationMode === 'manual' && draft.panels[0] ? { kind: 'panel', id: draft.panels[0].id } : null);
   }, [applyDraftChange, draft.panels]);
 
+  const activeBook = books.find(b => b.id === activeBookId) || books[0];
+  const activePageIndex = activeBook?.pages.findIndex(page => page.id === draft.id) ?? -1;
   const layoutParameters = {
     pageId: 'read_comic_page 返回的页面 ID',
     items: '数组，每项 kind=bubble/text；新建需 x,y（中心 0..1）、text；修改需 id。可设 fontSize、writingMode=horizontal/vertical，气泡另有 width,height,tailX,tailY（0..1）、shape。',
@@ -2817,6 +2819,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     name: 'read_comic_page', label: '读取漫画页', description: '读取当前页、分格和可编辑图层。detect=true 可识别成图空白气泡。', readOnly: true,
     scope: () => studioRef.current, parameters: { detect: 'boolean', templates: 'true 返回内置与自定义模板 ID、名称和格数', panelId: '指定手动格可读其正负提示词' },
     execute: async args => ({
+      bookId: activeBookId, pageNumber: activePageIndex >= 0 ? activePageIndex + 1 : null, pageCount: activeBook?.pages.length,
       pageId: draft.id, width: draft.width, height: draft.height, generation: agentRun.current,
       creationMode: draft.creationMode, selection, inspectorTab,
       ...(args.templates === true ? { templates: [
@@ -2840,7 +2843,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     name: 'apply_comic_template', label: '套用分镜模板', description: '按 ID 套用内置或自定义模板，返回新画格 ID。已有格图沿用工作台确认。',
     scope: () => studioRef.current, parameters: { pageId: '当前页 ID', mode: '当前 creationMode', templateId: 'read_comic_page(templates=true) 返回的 ID', scope: 'full；对开页也可 left/right' },
     execute: async (args, signal) => {
-      if (args.pageId !== draft.id) throw new Error('漫画页已切换，请重新读取');
+      if (args.pageId !== draft.id) throw new Error('当前页与目标页不同，请先用 switch_comic_page 切换到目标页');
       if (args.mode !== draft.creationMode) throw new Error('漫画创作模式已变化，请重新读取');
       const scope = args.scope ?? 'full';
       if (scope !== 'full' && !((scope === 'left' || scope === 'right') && draft.paperPresetId === 'manga-spread')) throw new Error('模板应用区域无效');
@@ -2860,7 +2863,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     name: 'edit_comic_panel', label: '切换分镜与提示词框', description: '打开指定模式和画格的编辑框。可只切换，或同时填写该格的提示词。',
     scope: () => studioRef.current, parameters: { pageId: '当前页 ID', mode: 'manual 或 ai-page', panelId: '从 panels 或 guidePanels 取 ID；省略时打开首格', prompt: '手动格正面词', negativePrompt: '手动格负面词', summary: 'AI 引导格剧情', visualNote: 'AI 引导格英文画面描述' },
     execute: args => {
-      if (args.pageId !== draft.id) throw new Error('漫画页已切换，请重新读取');
+      if (args.pageId !== draft.id) throw new Error('当前页与目标页不同，请先用 switch_comic_page 切换到目标页');
       const mode = args.mode;
       if (mode !== 'manual' && mode !== 'ai-page') throw new Error('请选择漫画创作模式');
       const panels = mode === 'manual' ? draft.panels : draft.aiPage.guidePanels;
@@ -3545,6 +3548,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
 
   // 第四期：两级漫画书架管理（作品/话 CRUD、多页新增/复制/排页/删除与批量打包导出 ZIP）
   const persistBooks = useCallback((nextBooks: ComicBook[], changedBook?: ComicBook) => {
+    booksRef.current = nextBooks;
     setBooks(nextBooks);
     writeLocalBookshelfCache(nextBooks);
     if (changedBook) {
@@ -3556,6 +3560,17 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
   }, [notify]);
 
   const switchToPage = useCallback((bookId: string, page: ComicPageDraft) => {
+    const leaving = currentDraft.current;
+    if (bookId === activeBookId && page.id === leaving.id) return;
+    const source = booksRef.current.find(book => book.id === activeBookId);
+    const stored = source?.pages.find(item => item.id === leaving.id);
+    // 切页会取消防抖定时器，先把仍在书架上的离开页写回。
+    if (source && stored && stored !== leaving) {
+      const updated = { ...source, updatedAt: Date.now(), pages: source.pages.map(item => item === stored ? leaving : item) };
+      persistBooks(booksRef.current.map(book => book === source ? updated : book), updated);
+    }
+    saveComicDraft(page);
+    setBubbleCandidates(null);
     dirtyBeforeServerLoadRef.current = true;
     setActiveBookId(bookId);
     setDraft(page);
@@ -3565,7 +3580,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     setSelection(page.panels[0] ? { kind: 'panel', id: page.panels[0].id } : null);
     writeActiveBookPointer(bookId, page.id);
     fitCanvasToViewport(page.width, page.height);
-  }, [fitCanvasToViewport]);
+  }, [activeBookId, fitCanvasToViewport, persistBooks]);
 
   const handleSelectBook = useCallback((bookId: string) => {
     const target = booksRef.current.find(b => b.id === bookId);
@@ -3818,9 +3833,30 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     }
   }, [notify, persistBooks, switchToPage]);
 
-  const activeBook = books.find(b => b.id === activeBookId) || books[0];
-  const activePageIndex = Math.max(0, activeBook?.pages.findIndex(p => p.id === draft.id) ?? 0);
 
+  useAgentCommand({
+    name: 'switch_comic_page', label: '切换漫画页', readOnly: true,
+    description: '按页码或页面 ID 切换当前作品的漫画页，返回实际打开的页面。',
+    scope: () => studioRef.current,
+    parameters: { pageNumber: '从 1 开始，P01 传 1', pageId: '可用页面 ID 代替页码', bookId: '可选，校验当前作品' },
+    execute: ({ pageNumber, pageId, bookId }) => {
+      const book = booksRef.current.find(item => item.id === activeBookId);
+      if (!book || (bookId !== undefined && bookId !== book.id)) throw new Error('当前漫画作品与目标不符');
+      if (pageNumber !== undefined && (typeof pageNumber !== 'number' || !Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > book.pages.length)) {
+        throw new Error('页码超出当前作品范围 1–' + book.pages.length);
+      }
+      const index = typeof pageNumber === 'number' ? pageNumber - 1 : book.pages.findIndex(item => item.id === pageId);
+      const page = book.pages[index];
+      if (!page || (pageId !== undefined && pageId !== page.id)) throw new Error('当前作品中找不到匹配的漫画页，请核对页码或页面 ID');
+      if (currentDraft.current.id !== page.id) {
+        if (generatingPanelId || generatingAiPage || batchGeneratingManual || inpaintingAiPage || detectingBubbles || storyboardBusy.current || agentRun.current?.state === 'running') throw new Error('当前页任务进行中，请在完成后切页');
+        flushSync(() => switchToPage(book.id, page));
+      }
+      const opened = currentDraft.current;
+      if (opened.id !== page.id) throw new Error('切页未完成，请重新读取漫画页');
+      return { bookId: book.id, pageId: opened.id, pageNumber: index + 1, pageCount: book.pages.length, title: opened.title };
+    },
+  });
   const activeSession = activeSessionRef.current;
 
   return (
@@ -3828,7 +3864,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
       <ComicToolbar
         draft={draft}
         bookTitle={activeBook?.title}
-        pageIndex={activePageIndex}
+        pageIndex={Math.max(0, activePageIndex)}
         pageTotal={activeBook?.pages.length || 1}
         activeTool={activeTool}
         drawPanelAsOverlay={drawPanelAsOverlay}
