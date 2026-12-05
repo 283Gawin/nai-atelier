@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 读取模型凭据、业务服务和页面连接。
+ * [OUTPUT]: 提供助手会话、工具执行与独立漫画分镜编排。
+ * [POS]: 本地媒体网关调用此服务。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { PROMPT_PURPOSES, PROMPT_PURPOSE_IDS, PROMPT_PURPOSE_INSTRUCTION, readPromptPurposes, isCreativeSectionKey } from '../services/promptPurposes.mjs';
 import { vibeBaseModel, vibeStrength } from '../services/vibeProtocol.mjs';
 import { AGENT_TOOL_GROUPS, agentOutputLimit, agentTokenUsage, agentStopInfo, createAgentLoopGuard, createAgentRunBudget, boundAgentToolResult, compactAuditEntries, isAgentReadTool, isAgentParallelTool, isProjectImagePath, localTimeInfo, publicAgentToolContent, streamModelWithGuards } from './agent-runtime.mjs';
@@ -2858,7 +2864,8 @@ export class PromptAgentService {
   /**
    * 漫画「AI 整页锚点编排」：支持继承创作助手、选择已保存 API 配置或独立 API 配置，并按模型级配置决定是否注入破限规则，不写入聊天记录。
    */
-  async planComicStoryboard(input = {}) {
+  async planComicStoryboard(input = {}, signal) {
+    signal?.throwIfAborted();
     const storyPrompt = String(input.storyPrompt || '').trim();
     if (!storyPrompt) throw Object.assign(new Error('请先输入本页剧情大纲或分镜台本'), { status: 400 });
     const exec = this.resolveComicStoryboardExecution();
@@ -2896,7 +2903,13 @@ export class PromptAgentService {
         streamFn: runtime.streamSimple.bind(runtime),
         sessionId: `nai-comic-${randomUUID()}`,
       });
-      await agent.prompt(buildComicStoryboardUserMessage(input));
+      const abort = () => agent.abort();
+      signal?.throwIfAborted();
+      signal?.addEventListener('abort', abort, { once: true });
+      try {
+        await agent.prompt(buildComicStoryboardUserMessage(input));
+        signal?.throwIfAborted();
+      } finally { signal?.removeEventListener('abort', abort); }
       if (agent.state.errorMessage) {
         const hint = exec.creativeDirectEffective && /content|policy|safety|filter|400|refus|blocked/i.test(agent.state.errorMessage)
           ? '（当前模型可能不支持破限提示词，可在漫画 AI 配置中关闭该模型的破限模式后重试）'
@@ -4635,7 +4648,7 @@ export class PromptAgentService {
         try {
           return await project.requestUI({ action: 'command', command, args, snapshotId: page.snapshotId, permissionMode: this.config.permissionMode });
         } catch (error) {
-          if (round === 2 || !/页面已变化/.test(error instanceof Error ? error.message : '')) throw error;
+          if (round === 2 || !/^页面已变化，请重新读取后(?:操作|继续)$/.test(error instanceof Error ? error.message : '')) throw error;
           await new Promise(resolve => setTimeout(resolve, 120));
         }
       }
@@ -5774,6 +5787,22 @@ export class PromptAgentService {
         },
       },
       {
+        name: 'plan_comic_storyboard', label: 'AI 编排漫画分镜',
+        description: '用户要求 AI 分镜时，调用漫画工作台已配置的分镜模型一次。传剧情和可选模板或目标格数，结果写入当前漫画页，返回画格和锚点。会使用文本模型，不执行生图。',
+        parameters: Type.Object({
+          pageId: Type.Optional(Type.String({ description: '目标页 ID，省略时使用当前漫画页' })),
+          storyPrompt: Type.Optional(Type.String({ description: '剧情，省略时使用该页已有剧情' })),
+          templateId: Type.Optional(Type.String({ description: '已有内置或自定义分镜模板 ID' })),
+          targetPanelCount: Type.Optional(Type.Integer({ minimum: 2, maximum: 8 })),
+          preserveLayout: Type.Optional(Type.Boolean({ description: '沿用已有画格；指定模板时必须保留布局' })),
+        }),
+        execute: async (_id, args) => {
+          const page = await runPageCommand('plan_comic_storyboard', { ...args, operationId: operationId(['plan_comic_storyboard', args]) }, 'comic');
+          if (!page?.result?.panels?.length) throw new Error('未收到漫画分镜写入回执，请读取漫画页核实');
+          return { content: jsonText(page.result), details: page.result };
+        },
+      },
+      {
         name: 'run_roll_series',
         label: '连续 Roll 串',
         description: '让当前 Roll 记录连续 Roll：每轮抽取并生成，本批结束后进入下一轮，直到 Opus 降到 stopAtPercent（默认 5）、点数降到 stopAtPoints（默认 0）或达到 maxRounds。由 Roll 页面在打开期间执行，不占回复轮次；失败、取消、容量将满或页面关闭即停，不重试不续跑。仅在用户明确要求连续或无人值守消耗时使用；stop=true 立即停止，用 get_roll_state 的 series.stopReason 核对。',
@@ -6225,7 +6254,7 @@ export class PromptAgentService {
         agentSessionId: sessionId,
         agentOperationScope: `${sessionId}/${(storedSession.messages || []).filter(isConversationUserMessage).length + (input?.mode === 'retry' ? 0 : 1)}`,
         signal: combined,
-        requestUI: operation => this.uiBridge.request(sessionId, operation, taskEmit, combined, 20_000, text(contextData.clientSettings.pageClientId).slice(0, 100)),
+        requestUI: operation => this.uiBridge.request(sessionId, operation, taskEmit, combined, operation.action === 'command' && operation.command === 'plan_comic_storyboard' ? this.modelCallTimeoutMs : 20_000, text(contextData.clientSettings.pageClientId).slice(0, 100)),
         getClientDraft: () => this.runs.get(sessionId)?.clientDraft,
         getToolInventory: () => allTools.map(tool => ({ name: tool.name, label: tool.label, enabled: tools.some(item => item.name === tool.name) })),
         enableToolGroup: (groups, source = 'explicit') => {

@@ -251,6 +251,26 @@ const buildGuidePanelsForCount = (
   return result;
 };
 
+function customTemplateGuides(template: ComicCustomTemplate, scope: ComicTemplateScope, gx: number): ComicAiGuidePanel[] {
+  return template.panels.map((p, idx) => {
+    const pts = remapNormalizedPointsToScope(p.points, scope, gx);
+    const box = getPanelBoundingBox(pts, 1, 1);
+    return {
+      id: createUuid(),
+      label: p.name || `第 ${idx + 1} 格`,
+      summary: '',
+      x: box.minX,
+      y: box.minY,
+      width: box.width,
+      height: box.height,
+      points: pts,
+      ...(p.bleed ? { bleed: true } : {}),
+      ...(p.inset ? { inset: true } : {}),
+      ...(p.borderWidth === 0 ? { borderless: true } : {}),
+    };
+  });
+}
+
 export const ComicStudio: React.FC<ComicStudioProps> = ({
   chains,
   notify,
@@ -1196,23 +1216,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     const gx = draft.gutterPx / Math.max(1, draft.width);
     const isInScopeX = (cx: number) => (scope === 'full' ? true : scope === 'left' ? cx < 0.5 : cx >= 0.5);
     if (draft.creationMode === 'ai-page') {
-      const fresh: ComicAiGuidePanel[] = template.panels.map((p, idx) => {
-        const pts = remapNormalizedPointsToScope(p.points, scope, gx);
-        const box = getPanelBoundingBox(pts, 1, 1);
-        return {
-          id: createUuid(),
-          label: p.name || `第 ${idx + 1} 格`,
-          summary: '',
-          x: box.minX,
-          y: box.minY,
-          width: box.width,
-          height: box.height,
-          points: pts,
-          ...(p.bleed ? { bleed: true } : {}),
-          ...(p.inset ? { inset: true } : {}),
-          ...(p.borderWidth === 0 ? { borderless: true } : {}),
-        };
-      });
+      const fresh = customTemplateGuides(template, scope, gx);
       flushSync(() => applyDraftChange(current => {
         const preserved = scope === 'full'
           ? []
@@ -2156,12 +2160,36 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
     notify(t('已按 {0} 格重置 AI 构图引导区', [nextGuides.length]));
   }, [draft.aiPage.targetPanelCount, draft.gutterPx, draft.height, draft.width, handleUpdateAiPage, notify]);
 
-  const handlePlanAiStoryboard = useCallback(async () => {
-    const story = draft.aiPage.storyPrompt.trim();
-    if (!story) {
-      notify(t('请先输入本页剧情描述'), 'error');
-      return;
+  const storyboardBusy = useRef(false);
+  const storyboardReceipt = useRef<{ operationId: string; aiPage: ComicPageDraft['aiPage']; result: {
+    pageId: string; model?: string; source?: string;
+    panels: Pick<ComicAiGuidePanel, 'id' | 'label' | 'summary' | 'visualNote'>[];
+    anchors: { id: string; kind: string; label: string }[];
+  } } | null>(null);
+  const handlePlanAiStoryboard = async (args: Record<string, unknown> = {}, signal?: AbortSignal) => {
+    if (args.pageId !== undefined && args.pageId !== draft.id) throw new Error('漫画页已切换，请重新读取');
+    const last = storyboardReceipt.current;
+    if (last && last.operationId === args.operationId && last.result.pageId === draft.id) {
+      if (last.aiPage !== draft.aiPage) throw new Error('此请求已完成，分镜随后有修改，请读取当前漫画页');
+      return last.result;
     }
+    const story = args.storyPrompt ?? draft.aiPage.storyPrompt;
+    if (typeof story !== 'string' || !story.trim()) throw new Error(t('请先输入本页剧情描述'));
+    const requestedCount = args.targetPanelCount;
+    if (requestedCount !== undefined && (typeof requestedCount !== 'number' || !Number.isInteger(requestedCount) || requestedCount < 2 || requestedCount > 8)) throw new Error('自由编排支持 2 至 8 格');
+    let guides = draft.aiPage.guidePanels;
+    if (args.templateId !== undefined) {
+      const preset = COMIC_LAYOUT_TEMPLATES.find(item => item.id === args.templateId);
+      const custom = customTemplates.find(item => item.id === args.templateId);
+      if (preset) guides = createGuidePanelsFromTemplate(preset.id, draft.width, draft.height, draft.gutterPx);
+      else if (custom) guides = customTemplateGuides(custom, 'full', draft.gutterPx / Math.max(1, draft.width));
+      else throw new Error('请选择已有分镜模板');
+    }
+    const preserve = args.preserveLayout ?? (args.templateId !== undefined || (requestedCount === undefined && preserveGuideLayout));
+    if (typeof preserve !== 'boolean' || (!preserve && args.templateId !== undefined) || (preserve && guides.length && requestedCount !== undefined && requestedCount !== guides.length)) throw new Error('模板、保留布局和目标格数不一致');
+    if (storyboardBusy.current) throw new Error('本页正在编排分镜');
+    signal?.throwIfAborted();
+    storyboardBusy.current = true;
     setPlanningAiStoryboard(true);
     try {
       const castCharacters = draft.aiPage.castCharacterIds
@@ -2181,8 +2209,8 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
         })
         .filter((item): item is { name: string; prompt: string } => Boolean(item));
 
-      const existingGuidePanels = preserveGuideLayout && draft.aiPage.guidePanels.length > 0
-        ? draft.aiPage.guidePanels.map(gp => ({
+      const existingGuidePanels = preserve && guides.length > 0
+        ? guides.map(gp => ({
           label: gp.label,
           x: gp.x,
           y: gp.y,
@@ -2193,33 +2221,28 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
         : undefined;
 
       const planned = await promptAgentService.planComicStoryboard({
-        storyPrompt: story,
-        targetPanelCount: existingGuidePanels ? existingGuidePanels.length : draft.aiPage.targetPanelCount,
+        storyPrompt: story.trim(),
+        targetPanelCount: existingGuidePanels ? existingGuidePanels.length : typeof requestedCount === 'number' ? requestedCount : draft.aiPage.targetPanelCount,
         width: draft.width,
         height: draft.height,
         colorMode: draft.colorMode,
         dialogueMode: draft.dialogueMode,
         castCharacters,
         existingGuidePanels,
-        preserveExistingLayout: preserveGuideLayout,
-      });
+        preserveExistingLayout: preserve,
+      }, signal);
+      signal?.throwIfAborted();
+      if (!studioRef.current || currentDraft.current !== draft) throw new Error('编排期间漫画页已切换或草稿已修改，结果未写入');
+      if (existingGuidePanels && planned.guidePanels.length !== guides.length) throw new Error('AI 返回格数与保留的布局不符，结果未写入');
+
+      if (requestedCount !== undefined && planned.guidePanels.length !== requestedCount) throw new Error('AI 返回格数与指定格数不符，结果未写入');
 
       const nextGuides: ComicAiGuidePanel[] = planned.guidePanels.map((gp, idx) => {
-        const prev = existingGuidePanels ? draft.aiPage.guidePanels[idx] : undefined;
+        const prev = existingGuidePanels ? guides[idx] : undefined;
         return {
+          ...gp, ...prev,
           id: prev?.id || createUuid(),
-          label: gp.label,
-          summary: gp.summary,
-          visualNote: gp.visualNote || '',
-          x: gp.x,
-          y: gp.y,
-          width: gp.width,
-          height: gp.height,
-          ...(prev?.points ? { points: prev.points } : {}),
-          ...(prev?.bleed ? { bleed: true } : {}),
-          ...(prev?.inset ? { inset: true } : {}),
-          ...(prev?.speedlines ? { speedlines: true } : {}),
-          ...(prev?.fillColor ? { fillColor: prev.fillColor } : {}),
+          label: gp.label, summary: gp.summary, visualNote: gp.visualNote || '',
         };
       });
       const nextAnchors = planned.anchors.map(a => ({
@@ -2235,34 +2258,43 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
         ...(a.bubbleText ? { bubbleText: a.bubbleText } : {}),
       }));
 
-      applyDraftChange(current => ({
-        ...current,
-        title: (!current.title || current.title === '未命名漫画页') && planned.title
-          ? planned.title
-          : current.title,
-        aiPage: {
-          ...current.aiPage,
-          layoutHint: planned.layoutHint || current.aiPage.layoutHint,
-          guidePanels: nextGuides.length > 0 ? nextGuides : current.aiPage.guidePanels,
-          anchors: nextAnchors,
-          showGuideOverlay: true,
-        },
-      }), true);
-
-      if (nextAnchors[0]) {
-        setSelection({ kind: 'ai-anchor', id: nextAnchors[0].id });
-      }
+      flushSync(() => {
+        applyDraftChange(current => ({
+          ...current,
+          creationMode: 'ai-page',
+          title: (!current.title || current.title === '未命名漫画页') && planned.title
+            ? planned.title
+            : current.title,
+          aiPage: {
+            ...current.aiPage,
+            storyPrompt: story, targetPanelCount: nextGuides.length,
+            layoutHint: planned.layoutHint || current.aiPage.layoutHint,
+            guidePanels: nextGuides.length > 0 ? nextGuides : current.aiPage.guidePanels,
+            anchors: nextAnchors,
+            showGuideOverlay: true,
+          },
+        }), true);
+        setInspectorTab('panel');
+        setInspectorOpen(true);
+        if (nextAnchors[0]) {
+          setSelection({ kind: 'ai-anchor', id: nextAnchors[0].id });
+        } else setSelection(nextGuides[0] ? { kind: 'guide-panel', id: nextGuides[0].id } : null);
+      });
       const modelName = planned.model ? displayModelName(planned.model) : '';
       const modelSuffix = modelName
         ? `（${modelName}${planned.creativeDirectUsed ? ` · ${t('破限')}` : ''}）`
         : '';
       notify(t('AI 已编排 {0} 个引导格与 {1} 个空间锚点{2}', [nextGuides.length, nextAnchors.length, modelSuffix]));
-    } catch (error) {
-      notify(error instanceof Error ? error.message : t('AI 分镜编排失败，请检查漫画 AI 模型配置'), 'error');
+      const result = { pageId: draft.id, model: planned.model, source: planned.source,
+        panels: nextGuides.map(({ id, label, summary, visualNote }) => ({ id, label, summary, visualNote })),
+        anchors: nextAnchors.map(({ id, kind, label }) => ({ id, kind, label })) };
+      if (typeof args.operationId === 'string') storyboardReceipt.current = { operationId: args.operationId, aiPage: currentDraft.current.aiPage, result };
+      return result;
     } finally {
+      storyboardBusy.current = false;
       setPlanningAiStoryboard(false);
     }
-  }, [applyDraftChange, chains, draft.aiPage.castCharacterIds, draft.aiPage.guidePanels, draft.aiPage.storyPrompt, draft.aiPage.targetPanelCount, draft.colorMode, draft.dialogueMode, draft.height, draft.width, notify, preserveGuideLayout]);
+  };
 
   const handleConvertBubbleAnchorsToVector = useCallback(() => {
     const bubbleAnchors = draft.aiPage.anchors.filter(a => a.enabled && a.kind === 'bubble');
@@ -2798,6 +2830,11 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
       candidates: args.detect === true && draft.aiPage.generatedPageImage
         ? prepareBubbleCandidates(await detectWhiteBubblesFromImageUrl(draft.aiPage.generatedPageImage.url, { colorMode: draft.colorMode }), draft.aiPage.anchors, draft.bubbles) : [],
     }),
+  });
+  useAgentCommand({
+    name: 'plan_comic_storyboard', label: 'AI 编排分镜与锚点', description: '用漫画分镜配置编排当前页。只写草稿，不生图。',
+    scope: () => studioRef.current, parameters: { pageId: '可选，指定目标页', storyPrompt: '剧情，默认当前页已有剧情', templateId: '可选，按指定整页模板编排', targetPanelCount: '自由编排的目标格数 2 至 8', preserveLayout: '保留现有引导格' },
+    execute: handlePlanAiStoryboard,
   });
   useAgentCommand({
     name: 'apply_comic_template', label: '套用分镜模板', description: '按 ID 套用内置或自定义模板，返回新画格 ID。已有格图沿用工作台确认。',
@@ -4122,7 +4159,7 @@ export const ComicStudio: React.FC<ComicStudioProps> = ({
                   onUpdateDraft={applyDraftChange}
                   onUpdateAiPage={handleUpdateAiPage}
                   onTogglePreserveGuideLayout={setPreserveGuideLayout}
-                  onPlanAiStoryboard={() => void handlePlanAiStoryboard()}
+                  onPlanAiStoryboard={() => void handlePlanAiStoryboard().catch(error => notify(error instanceof Error ? error.message : t('AI 分镜编排失败，请检查漫画 AI 模型配置'), 'error'))}
                   onOpenAiConfigModal={() => setAiConfigModalOpen(true)}
                   onToggleAiCreativeDirect={() => void handleToggleAiCreativeDirect()}
                   onInitAiFromTemplate={handleInitAiFromTemplate}

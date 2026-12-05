@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { ConfirmDialogProvider } from '../../components/ConfirmDialog';
 import { ComicStudio } from '../../components/comic/ComicStudio';
 import { comicBookshelfService } from '../../services/comic/comicBookshelfService';
-import { createInitialComicDraft } from '../../services/comic/comicGeometry';
+import { createGuidePanelsFromTemplate, createInitialComicDraft } from '../../services/comic/comicGeometry';
 import { saveComicDraft } from '../../services/comic/comicStorage';
 import * as generationSeries from '../../services/generationSeries';
 import * as naiKeyPool from '../../services/naiKeyPool';
@@ -242,7 +242,50 @@ describe('ComicStudio Phase 1 redesigned 4-block workbench', () => {
     expect(screen.getByRole('slider', { name: '图层不透明度' })).toBeTruthy();
   });
 
+  it('plans a template from the assistant in one call and discards a result after a page switch', async () => {
+    vi.spyOn(comicBookshelfService, 'loadBooks').mockResolvedValue({ books: [], syncedToServer: false });
+    const response = {
+      layoutHint: 'two panels', model: 'test', anchors: [], guidePanels: [
+        { label: '近景', summary: '雨景', x: 0.1, y: 0.1, width: 0.8, height: 0.4 },
+        { label: '远景', summary: '放晴', x: 0.1, y: 0.5, width: 0.8, height: 0.4 },
+      ],
+    };
+    const plan = vi.spyOn(promptAgentService, 'planComicStoryboard').mockResolvedValue(response);
+    const generate = vi.spyOn(generationSeries, 'beginGenerationSeries');
+    renderStudio();
+    const run = (args: Record<string, unknown>, readOnly = false) => executeAgentCommand(document.body, 'plan_comic_storyboard', args, readOnly);
+    const args = { storyPrompt: '山中阵雨', templateId: 'two-horizontal', operationId: 's/test' };
+    await expect(run(args, true)).rejects.toThrow('只读');
+    await expect(run({ ...args, targetPanelCount: 4 })).rejects.toThrow('不一致');
+    expect(plan).not.toHaveBeenCalled();
+    const receipt = await run(args);
+    expect(receipt).toMatchObject({ model: 'test', panels: [{ summary: '雨景' }, { summary: '放晴' }] });
+    expect(plan.mock.calls[0][0]).toMatchObject({ storyPrompt: '山中阵雨', preserveExistingLayout: true, targetPanelCount: 2 });
+    expect(plan.mock.calls[0][0].existingGuidePanels).toHaveLength(2);
+    expect(await run(args)).toEqual(receipt);
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole('textbox', { name: '漫画整页剧情描述' }) as HTMLTextAreaElement).value).toBe('山中阵雨');
+    let finish!: (value: typeof response) => void;
+    plan.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const controller = new AbortController();
+    const cancelled = executeAgentCommand(document.body, 'plan_comic_storyboard', { storyPrompt: '取消' }, false, controller.signal);
+    controller.abort();
+    finish(response);
+    await expect(cancelled).rejects.toThrow();
+    expect(await executeAgentCommand(document.body, 'read_comic_page', {}, true)).toMatchObject({ story: '山中阵雨' });
+
+    plan.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = run({ storyPrompt: '旧页', targetPanelCount: 3 });
+    expect(plan.mock.calls[2][0]).toMatchObject({ preserveExistingLayout: false, targetPanelCount: 3 });
+    fireEvent.click(within(screen.getByLabelText('作品组漫画列表')).getByRole('button', { name: /新建一页/ }));
+    finish(response);
+    await expect(pending).rejects.toThrow('未写入');
+    expect(await executeAgentCommand(document.body, 'read_comic_page', {}, true)).toMatchObject({ story: '' });
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   it('supports Phase 2 AI whole-page storyboard orchestration, collapsible advanced lock controls, and bubble-to-vector conversion', async () => {
+    saveComicDraft({ ...createInitialComicDraft(), aiPage: { ...createInitialComicDraft().aiPage, guidePanels: createGuidePanelsFromTemplate('two-horizontal') } });
     const planSpy = vi.spyOn(promptAgentService, 'planComicStoryboard').mockResolvedValue({
       title: '雨中递伞',
       layoutHint: '4-panel manga page, clean white gutters',

@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 接收本地 HTTP 请求与存储配置。
+ * [OUTPUT]: 提供工坊媒体、助手和本地维护接口。
+ * [POS]: 本地启动器在此连接浏览器、核心服务与数据存储。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 import { vibeBaseModel, vibeModelKey } from '../services/vibeProtocol.mjs';
 import {
   filterEffectiveCharacterReferences,
@@ -4803,7 +4809,14 @@ const serveDistFile = async (req, res, url) => {
         if (url.pathname === '/api/prompt-agent/comic-storyboard') {
           if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
           const body = JSON.parse((await readRequestBody(req, 256 * 1024)).toString('utf8') || '{}');
-          return sendJson(res, 200, await promptAgent.planComicStoryboard(body));
+          const controller = new AbortController();
+          const abort = () => { if (!res.writableEnded) controller.abort(); };
+          res.once('close', abort);
+          try {
+            const result = await promptAgent.planComicStoryboard(body, controller.signal);
+            if (!res.destroyed) return sendJson(res, 200, result);
+          } finally { res.off('close', abort); }
+          return;
         }
         if (url.pathname === '/api/prompt-agent/extract-candidates') {
           // 提示词／图片 → 六类库候选：只调一次当前助手模型，原词由本地重组保证不被改写。

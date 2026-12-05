@@ -977,6 +977,27 @@ test('工具历史按实际回执展示失败和中断', () => isolated(async se
 }));
 const customInput = (id = 'custom-synthetic-a') => ({ id, name: 'synthetic', baseUrl: 'http://127.0.0.1:1234/v1', models: [{ id: 'a' }, { id: 'b' }] });
 
+test('漫画分镜工具一次派发结构化编排，转交模型与写入回执，只读时拒绝', () => isolated(async service => {
+  const result = { pageId: 'p', model: 'storyboard-model', panels: [{ id: 'panel', summary: '雨景' }], anchors: [] };
+  const commands = [{ name: 'plan_comic_storyboard' }], calls = [];
+  const tool = service.createTools({ params: {} }, {}, () => {}, { requestUI: async op => {
+    calls.push(op);
+    return { view: 'comic', controls: [], commands, snapshotId: 's', ...(op.action === 'command' ? { result } : {}) };
+  } }).find(t => t.name === 'plan_comic_storyboard');
+  const args = { storyPrompt: '山中阵雨', templateId: 'two-horizontal' };
+  assert.deepEqual((await tool.execute('t', args)).details, result);
+  const writes = calls.filter(op => op.action !== 'read');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].action, 'command');
+  assert.equal(writes[0].command, 'plan_comic_storyboard');
+  assert.equal(writes[0].args.storyPrompt, args.storyPrompt);
+  assert.equal(writes[0].args.templateId, args.templateId);
+  service.config.permissionMode = 'read_only';
+  const before = calls.length;
+  await assert.rejects(tool.execute('t', args), /只读/);
+  assert.equal(calls.length, before);
+}));
+
 test('实时页面工具获取当前回执，不把旧实验室目标当作用户当前页', () => isolated(async service => {
   const operations = [];
   const tools = service.createTools({ target: { name: '旧实验室' }, params: {} }, {}, () => {}, { requestUI: async operation => { operations.push(operation); return { title: '生成历史', snapshotId: 'page-2', controls: [] }; } });
